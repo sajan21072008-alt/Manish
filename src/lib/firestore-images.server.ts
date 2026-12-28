@@ -97,7 +97,10 @@ export async function handleFirestoreImageRequest(request: Request): Promise<Res
       signal: AbortSignal.timeout(8000),
     });
   } catch {
-    return new Response("Could not load image", { status: 502 });
+    return new Response("Could not load image", {
+      status: 502,
+      headers: { "cache-control": "no-store" },
+    });
   }
 
   const contentLengthHeader = res.headers.get("content-length");
@@ -134,6 +137,7 @@ export async function handleFirestoreImageRequest(request: Request): Promise<Res
     !ALLOWED_MIME_TYPES.has(mimeType) ||
     dataBase64.length < 16 ||
     dataBase64.length > MAX_BASE64_LEN ||
+    dataBase64.length % 4 !== 0 ||
     !STRICT_BASE64_REGEX.test(dataBase64)
   ) {
     return new Response("Invalid image data", {

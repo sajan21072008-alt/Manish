@@ -29,6 +29,7 @@ import { handleFirestoreError, OperationType } from "@/lib/firestore-reporting";
 
 interface FormValues {
   name: string;
+  niche: string;
   description: string;
   price: string;
   original_price: string;
@@ -39,6 +40,7 @@ interface FormValues {
 
 const EMPTY: FormValues = {
   name: "",
+  niche: "",
   description: "",
   price: "",
   original_price: "",
@@ -51,6 +53,7 @@ function toValues(product: Product | null): FormValues {
   if (!product) return EMPTY;
   return {
     name: product.name,
+    niche: product.niche,
     description: product.description,
     price: String(product.price),
     original_price: product.original_price === null ? "" : String(product.original_price),
@@ -200,6 +203,7 @@ export function ProductFormDialog({
     if (save.isPending) return;
     const parsed = productInputSchema.safeParse({
       ...values,
+      brand: product?.brand || "",
       category: product?.category || "general",
       price: values.price.trim() === "" ? Number.NaN : Number(values.price),
       original_price: values.original_price.trim() === "" ? null : Number(values.original_price),
@@ -239,6 +243,18 @@ export function ProductFormDialog({
               onChange={(e) => set("name", e.target.value)}
             />
             {fieldError("name")}
+          </div>
+
+          <div className="space-y-1.5">
+            <Label htmlFor="p-title">Title (optional)</Label>
+            <Input
+              id="p-title"
+              value={values.niche}
+              maxLength={80}
+              placeholder="Short display subtitle, e.g. Vintage brass cuff"
+              onChange={(e) => set("niche", e.target.value)}
+            />
+            {fieldError("niche")}
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2">

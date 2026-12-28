@@ -135,11 +135,18 @@ function ShopPage() {
   }, [search.q]);
 
   useEffect(() => {
-    if (text.trim() === (search.q ?? "")) return;
-    const timer = window.setTimeout(() => update({ q: text }), 300);
+    const trimmed = text.trim();
+    if (trimmed === (search.q ?? "")) return;
+    const timer = window.setTimeout(() => {
+      void navigate({
+        to: ".",
+        search: (prev) => cleanSearch({ ...prev, q: trimmed || undefined }),
+        replace: true,
+        resetScroll: false,
+      });
+    }, 280);
     return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text]);
+  }, [text, search.q, navigate]);
 
   const hasFilters = Boolean(search.q || search.price);
 

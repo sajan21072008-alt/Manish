@@ -61,25 +61,65 @@ describe("adding a product", () => {
 });
 
 describe("order checkout validation", () => {
-  it("accepts valid customer order details", () => {
+  it("accepts valid customer order details with optional Address 2 and Mobile 2", () => {
     expect(
       orderCheckoutSchema.safeParse({
         customer_name: "Asha Rao",
-        customer_email: "asha@example.com",
-        customer_phone: "+91 98765 43210",
-        shipping_address: "12 MG Road, Bengaluru 560001",
-        note: "Leave at gate",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "",
+        mobile_1: "9876543210",
+        mobile_2: "",
+        payment_method: "cod",
+      }).success,
+    ).toBe(true);
+    expect(
+      orderCheckoutSchema.safeParse({
+        customer_name: "Asha Rao",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "Near Central Park, Bengaluru 560001",
+        mobile_1: "9876543210",
+        mobile_2: "9123456789",
+        payment_method: "cod",
       }).success,
     ).toBe(true);
   });
 
-  it("rejects invalid email or short address", () => {
+  it("rejects missing required address, non-10-digit mobile, or invalid payment method", () => {
     expect(
       orderCheckoutSchema.safeParse({
         customer_name: "Asha",
-        customer_email: "not-an-email",
-        customer_phone: "9876543210",
-        shipping_address: "hi",
+        address_line_1: "hi",
+        address_line_2: "Bengaluru",
+        mobile_1: "123",
+        payment_method: "cod",
+      }).success,
+    ).toBe(false);
+    expect(
+      orderCheckoutSchema.safeParse({
+        customer_name: "Asha Rao",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "",
+        mobile_1: "98765432101",
+        payment_method: "cod",
+      }).success,
+    ).toBe(false);
+    expect(
+      orderCheckoutSchema.safeParse({
+        customer_name: "Asha Rao",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "",
+        mobile_1: "9876543210",
+        mobile_2: "98765432101",
+        payment_method: "cod",
+      }).success,
+    ).toBe(false);
+    expect(
+      orderCheckoutSchema.safeParse({
+        customer_name: "Asha Rao",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "Indiranagar, Bengaluru",
+        mobile_1: "9876543210",
+        payment_method: "card",
       }).success,
     ).toBe(false);
   });

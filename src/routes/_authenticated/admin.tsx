@@ -4,9 +4,10 @@ import {
   collection,
   deleteDoc,
   doc,
+  getCountFromServer,
   getDoc,
-  getDocs,
   limit,
+  onSnapshot,
   orderBy,
   query,
   serverTimestamp,
@@ -41,10 +42,14 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   formatPrice,
   ORDER_STATUSES,
+  PAYMENT_METHODS,
+  PAYMENT_STATUSES,
   safeImageUrl,
   type Order,
   type OrderItem,
   type OrderStatus,
+  type PaymentMethod,
+  type PaymentStatus,
   type Product,
 } from "@/lib/catalog";
 import { DEMO_PRODUCTS } from "@/lib/demo-products";
@@ -102,6 +107,19 @@ function AdminPage() {
     },
   });
 
+  const orderCount = useQuery({
+    queryKey: ["orders", "count"],
+    enabled: role.data === true,
+    queryFn: async (): Promise<number> => {
+      try {
+        const snap = await getCountFromServer(collection(db, "orders"));
+        return snap.data().count;
+      } catch (error) {
+        handleFirestoreError(error, OperationType.LIST, "orders");
+      }
+    },
+  });
+
   if (role.isPending) {
     return (
       <div className="mx-auto max-w-6xl px-5 py-24 text-center text-sm text-muted-foreground">
@@ -152,6 +170,11 @@ function AdminPage() {
             </TabsTrigger>
             <TabsTrigger value="orders" className={tabTriggerClass}>
               Orders
+              {typeof orderCount.data === "number" && orderCount.data > 0 ? (
+                <span className="ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[11px] font-semibold text-primary-foreground tabular-nums">
+                  {orderCount.data > 99 ? "99+" : orderCount.data}
+                </span>
+              ) : null}
             </TabsTrigger>
             <TabsTrigger value="products" className={tabTriggerClass}>
               Products
@@ -325,6 +348,9 @@ function ProductsPanel() {
                   >
                     {p.name}
                   </Link>
+                  {p.niche ? (
+                    <p className="truncate text-xs text-muted-foreground">{p.niche}</p>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-muted-foreground">
                     <span className="font-semibold text-foreground tabular-nums">
                       {formatPrice(p.price)}
@@ -341,28 +367,30 @@ function ProductsPanel() {
                     ) : null}
                   </div>
                 </div>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex shrink-0 items-center gap-1.5">
                   <Button
-                    variant="ghost"
-                    size="icon"
-                    className="size-9 rounded-full"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 rounded-full px-2.5 text-xs sm:px-3"
                     aria-label={`Edit ${p.name}`}
                     onClick={() => {
                       setEditing(p);
                       setFormOpen(true);
                     }}
                   >
-                    <Pencil className="size-4" />
+                    <Pencil className="size-3.5" />
+                    <span className="hidden sm:inline">Edit</span>
                   </Button>
                   <Button
                     variant="ghost"
-                    size="icon"
-                    className="size-9 rounded-full text-destructive hover:text-destructive"
-                    aria-label={`Delete ${p.name}`}
+                    size="sm"
+                    className="h-8 rounded-full px-2.5 text-xs text-destructive hover:bg-destructive/10 hover:text-destructive sm:px-3"
+                    aria-label={`Remove ${p.name}`}
                     disabled={remove.isPending}
                     onClick={() => setDeleting(p)}
                   >
-                    <Trash2 className="size-4" />
+                    <Trash2 className="size-3.5" />
+                    <span className="hidden sm:inline">Remove</span>
                   </Button>
                 </div>
               </li>
@@ -418,6 +446,20 @@ function isOrderStatus(v: unknown): v is OrderStatus {
   return ORDER_STATUSES.some((s) => s.value === v);
 }
 
+function isPaymentMethod(v: unknown): v is PaymentMethod {
+  return v === "cod" || v === "razorpay";
+}
+
+function isPaymentStatus(v: unknown): v is PaymentStatus {
+  return PAYMENT_STATUSES.some((s) => s.value === v);
+}
+
+function paymentMethodLabel(method?: PaymentMethod): string {
+  if (!method) return "Not specified";
+  if (method === "razorpay") return "Online (legacy)";
+  return PAYMENT_METHODS.find((m) => m.value === method)?.label ?? method;
+}
+
 function mapOrderDoc(id: string, data: Record<string, unknown>): Order {
   const rawItems = Array.isArray(data["items"]) ? data["items"] : [];
   const items: OrderItem[] = rawItems
@@ -433,11 +475,22 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): Order {
 
   return {
     id,
+    user_id: typeof data["user_id"] === "string" ? data["user_id"] : undefined,
     customer_name: typeof data["customer_name"] === "string" ? data["customer_name"] : "",
     customer_email: typeof data["customer_email"] === "string" ? data["customer_email"] : "",
     customer_phone: typeof data["customer_phone"] === "string" ? data["customer_phone"] : "",
+    address_line_1: typeof data["address_line_1"] === "string" ? data["address_line_1"] : undefined,
+    address_line_2: typeof data["address_line_2"] === "string" ? data["address_line_2"] : undefined,
+    mobile_1: typeof data["mobile_1"] === "string" ? data["mobile_1"] : undefined,
+    mobile_2: typeof data["mobile_2"] === "string" ? data["mobile_2"] : undefined,
     shipping_address: typeof data["shipping_address"] === "string" ? data["shipping_address"] : "",
     note: typeof data["note"] === "string" ? data["note"] : "",
+    payment_method: isPaymentMethod(data["payment_method"]) ? data["payment_method"] : undefined,
+    payment_status: isPaymentStatus(data["payment_status"]) ? data["payment_status"] : undefined,
+    razorpay_order_id:
+      typeof data["razorpay_order_id"] === "string" ? data["razorpay_order_id"] : undefined,
+    razorpay_payment_id:
+      typeof data["razorpay_payment_id"] === "string" ? data["razorpay_payment_id"] : undefined,
     items,
     item_count: typeof data["item_count"] === "number" ? data["item_count"] : items.length,
     total_amount: typeof data["total_amount"] === "number" ? data["total_amount"] : 0,
@@ -450,19 +503,38 @@ function mapOrderDoc(id: string, data: Record<string, unknown>): Order {
 function OrdersPanel() {
   const queryClient = useQueryClient();
   const [deleting, setDeleting] = useState<Order | null>(null);
+  const [orders, setOrders] = useState<Order[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [hasError, setHasError] = useState(false);
 
-  const orders = useQuery({
-    queryKey: ["orders"],
-    queryFn: async (): Promise<Order[]> => {
-      try {
-        const q = query(collection(db, "orders"), orderBy("created_at", "desc"), limit(100));
-        const snap = await getDocs(q);
-        return snap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>));
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, "orders");
-      }
-    },
-  });
+  // Live subscription so incoming customer orders appear immediately in the dashboard.
+  useEffect(() => {
+    const q = query(collection(db, "orders"), orderBy("created_at", "desc"), limit(100));
+    const unsubscribe = onSnapshot(
+      q,
+      (snap) => {
+        const mapped = snap.docs.map((d) => mapOrderDoc(d.id, d.data() as Record<string, unknown>));
+        setOrders(mapped);
+        setLoading(false);
+        setHasError(false);
+        if (mapped.length < 100) {
+          queryClient.setQueryData(["orders", "count"], mapped.length);
+        } else {
+          void queryClient.invalidateQueries({ queryKey: ["orders", "count"] });
+        }
+      },
+      (error) => {
+        setLoading(false);
+        setHasError(true);
+        try {
+          handleFirestoreError(error, OperationType.LIST, "orders");
+        } catch {
+          // Error already logged cleanly via handleFirestoreError.
+        }
+      },
+    );
+    return () => unsubscribe();
+  }, [queryClient]);
 
   const updateStatus = useMutation({
     mutationFn: async ({ id, status }: { id: string; status: OrderStatus }) => {
@@ -476,11 +548,28 @@ function OrdersPanel() {
         handleFirestoreError(error, OperationType.UPDATE, path);
       }
     },
-    onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["orders"] });
+    onSuccess: () => {
       toast.success("Order status updated");
     },
     onError: () => toast.error("Could not update order status."),
+  });
+
+  const updatePaymentStatus = useMutation({
+    mutationFn: async ({ id, payment_status }: { id: string; payment_status: PaymentStatus }) => {
+      const path = `orders/${id}`;
+      try {
+        await updateDoc(doc(db, "orders", id), {
+          payment_status,
+          updated_at: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, path);
+      }
+    },
+    onSuccess: () => {
+      toast.success("Payment status updated");
+    },
+    onError: () => toast.error("Could not update payment status."),
   });
 
   const remove = useMutation({
@@ -493,19 +582,16 @@ function OrdersPanel() {
       }
     },
     onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["orders"] }),
-        queryClient.invalidateQueries({ queryKey: ["orders", "count"] }),
-      ]);
+      await queryClient.invalidateQueries({ queryKey: ["orders", "count"] });
       toast.success("Order deleted");
     },
     onError: () => toast.error("Could not delete order."),
   });
 
-  if (orders.isPending) {
+  if (loading) {
     return <p className="py-16 text-center text-sm text-muted-foreground">Loading orders…</p>;
   }
-  if (orders.isError) {
+  if (hasError) {
     return (
       <div className="rounded-2xl border border-dashed px-6 py-16 text-center">
         <p className="text-sm font-medium text-foreground">We couldn't load the orders</p>
@@ -513,7 +599,7 @@ function OrdersPanel() {
       </div>
     );
   }
-  if (orders.data.length === 0) {
+  if (orders.length === 0) {
     return (
       <div className="rounded-2xl border border-dashed px-6 py-16 text-center">
         <p className="font-medium">No orders yet</p>
@@ -527,12 +613,13 @@ function OrdersPanel() {
   return (
     <div className="space-y-6">
       <p className="text-sm text-muted-foreground tabular-nums">
-        Latest {orders.data.length} {orders.data.length === 1 ? "order" : "orders"}, newest first
+        Latest {orders.length} {orders.length === 1 ? "order" : "orders"}, newest first
       </p>
       <ul className="space-y-4">
-        {orders.data.map((o) => {
+        {orders.map((o) => {
           const cleanEmail = o.customer_email.replace(/[\r\n]/g, "");
-          const cleanPhone = o.customer_phone.replace(/[^\d+\-\s()]/g, "");
+          const cleanMobile1 = (o.mobile_1 || o.customer_phone).replace(/[^\d+\-\s()]/g, "");
+          const cleanMobile2 = (o.mobile_2 || "").replace(/[^\d+\-\s()]/g, "");
           return (
             <li key={o.id} className="glow-card space-y-4 p-5 sm:p-6">
               <div className="flex flex-wrap items-start justify-between gap-4">
@@ -550,18 +637,19 @@ function OrdersPanel() {
                     >
                       {cleanEmail}
                     </a>
-                    <span>· {cleanPhone}</span>
+                    <span>· {cleanMobile1}</span>
+                    {cleanMobile2 ? <span>· Alt: {cleanMobile2}</span> : null}
                     <span>· {formatOrderDate(o.created_at)}</span>
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <Select
                     value={o.status}
                     onValueChange={(value) => {
                       if (isOrderStatus(value)) updateStatus.mutate({ id: o.id, status: value });
                     }}
                   >
-                    <SelectTrigger className="h-9 w-36 rounded-full text-xs">
+                    <SelectTrigger className="h-9 w-32 rounded-full text-xs" aria-label="Order status">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
@@ -572,6 +660,30 @@ function OrdersPanel() {
                       ))}
                     </SelectContent>
                   </Select>
+                  {o.payment_status ? (
+                    <Select
+                      value={o.payment_status}
+                      onValueChange={(value) => {
+                        if (isPaymentStatus(value)) {
+                          updatePaymentStatus.mutate({ id: o.id, payment_status: value });
+                        }
+                      }}
+                    >
+                      <SelectTrigger
+                        className="h-9 w-36 rounded-full text-xs"
+                        aria-label="Payment status"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {PAYMENT_STATUSES.map((s) => (
+                          <SelectItem key={s.value} value={s.value}>
+                            {s.label}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  ) : null}
                   <Button
                     variant="ghost"
                     size="icon"
@@ -604,15 +716,61 @@ function OrdersPanel() {
                 </div>
               </div>
 
-              <div className="space-y-1 text-sm text-muted-foreground">
-                <p className="whitespace-pre-line">
-                  <span className="font-medium text-foreground">Ship to:</span> {o.shipping_address}
-                </p>
-                {o.note ? (
-                  <p className="whitespace-pre-line">
-                    <span className="font-medium text-foreground">Note:</span> {o.note}
+              <div className="grid gap-1.5 text-sm text-muted-foreground sm:grid-cols-2 sm:gap-x-6">
+                <div className="space-y-1">
+                  {o.address_line_1 || o.address_line_2 ? (
+                    <>
+                      {o.address_line_1 ? (
+                        <p className="whitespace-pre-line">
+                          <span className="font-medium text-foreground">Address 1:</span>{" "}
+                          {o.address_line_1}
+                        </p>
+                      ) : null}
+                      {o.address_line_2 ? (
+                        <p className="whitespace-pre-line">
+                          <span className="font-medium text-foreground">Address 2:</span>{" "}
+                          {o.address_line_2}
+                        </p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="whitespace-pre-line">
+                      <span className="font-medium text-foreground">Ship to:</span>{" "}
+                      {o.shipping_address}
+                    </p>
+                  )}
+                  <p>
+                    <span className="font-medium text-foreground">Mobile 1:</span> {cleanMobile1}
                   </p>
-                ) : null}
+                  {cleanMobile2 ? (
+                    <p>
+                      <span className="font-medium text-foreground">Mobile 2:</span> {cleanMobile2}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="space-y-1">
+                  <p>
+                    <span className="font-medium text-foreground">Payment:</span>{" "}
+                    {paymentMethodLabel(o.payment_method)}
+                  </p>
+                  {o.razorpay_order_id ? (
+                    <p className="break-all text-xs">
+                      <span className="font-medium text-foreground">Razorpay order:</span>{" "}
+                      {o.razorpay_order_id}
+                    </p>
+                  ) : null}
+                  {o.razorpay_payment_id ? (
+                    <p className="break-all text-xs">
+                      <span className="font-medium text-foreground">Razorpay payment:</span>{" "}
+                      {o.razorpay_payment_id}
+                    </p>
+                  ) : null}
+                  {o.note ? (
+                    <p className="whitespace-pre-line">
+                      <span className="font-medium text-foreground">Note:</span> {o.note}
+                    </p>
+                  ) : null}
+                </div>
               </div>
             </li>
           );

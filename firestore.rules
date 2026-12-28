@@ -144,6 +144,49 @@ service cloud.firestore {
         && item.qty is int && item.qty >= 1 && item.qty <= 20;
     }
 
+    function orderItemPriceMatchesCatalog(item) {
+      return get(/databases/$(database)/documents/products/$(item.product_id)).data.price == item.price;
+    }
+
+    function allOrderItemPricesMatchCatalog(items) {
+      return orderItemPriceMatchesCatalog(items[0])
+        && (items.size() < 2 || orderItemPriceMatchesCatalog(items[1]))
+        && (items.size() < 3 || orderItemPriceMatchesCatalog(items[2]))
+        && (items.size() < 4 || orderItemPriceMatchesCatalog(items[3]))
+        && (items.size() < 5 || orderItemPriceMatchesCatalog(items[4]))
+        && (items.size() < 6 || orderItemPriceMatchesCatalog(items[5]))
+        && (items.size() < 7 || orderItemPriceMatchesCatalog(items[6]))
+        && (items.size() < 8 || orderItemPriceMatchesCatalog(items[7]))
+        && (items.size() < 9 || orderItemPriceMatchesCatalog(items[8]))
+        && (items.size() < 10 || orderItemPriceMatchesCatalog(items[9]));
+    }
+
+    function expectedOrderCount(items) {
+      return items[0].qty
+        + (items.size() >= 2 ? items[1].qty : 0)
+        + (items.size() >= 3 ? items[2].qty : 0)
+        + (items.size() >= 4 ? items[3].qty : 0)
+        + (items.size() >= 5 ? items[4].qty : 0)
+        + (items.size() >= 6 ? items[5].qty : 0)
+        + (items.size() >= 7 ? items[6].qty : 0)
+        + (items.size() >= 8 ? items[7].qty : 0)
+        + (items.size() >= 9 ? items[8].qty : 0)
+        + (items.size() >= 10 ? items[9].qty : 0);
+    }
+
+    function expectedOrderTotal(items) {
+      return items[0].price * items[0].qty
+        + (items.size() >= 2 ? items[1].price * items[1].qty : 0)
+        + (items.size() >= 3 ? items[2].price * items[2].qty : 0)
+        + (items.size() >= 4 ? items[3].price * items[3].qty : 0)
+        + (items.size() >= 5 ? items[4].price * items[4].qty : 0)
+        + (items.size() >= 6 ? items[5].price * items[5].qty : 0)
+        + (items.size() >= 7 ? items[6].price * items[6].qty : 0)
+        + (items.size() >= 8 ? items[7].price * items[7].qty : 0)
+        + (items.size() >= 9 ? items[8].price * items[8].qty : 0)
+        + (items.size() >= 10 ? items[9].price * items[9].qty : 0);
+    }
+
     function allOrderItemsValid(items) {
       return items is list
         && items.size() >= 1
@@ -161,13 +204,46 @@ service cloud.firestore {
     }
 
     function isValidOrder(data) {
-      return isNonBlankString(data.customer_name, 1, 100)
+      return (!('user_id' in data) || isValidId(data.user_id))
+        && isNonBlankString(data.customer_name, 1, 100)
         && data.customer_email is string && data.customer_email.size() >= 5 && data.customer_email.size() <= 255
         && data.customer_email.matches('^[^\\s@"\'<>,;]+@[^\\s@"\'<>,;]+\\.[^\\s@"\'<>,;]{2,}$')
         && data.customer_phone is string && data.customer_phone.size() >= 7 && data.customer_phone.size() <= 25
         && data.customer_phone.matches('^[0-9+\\-\\s()]{7,25}$')
-        && isNonBlankString(data.shipping_address, 5, 500)
+        && (!('address_line_1' in data) || isNonBlankString(data.address_line_1, 5, 300))
+        && (!('address_line_2' in data) || (
+          data.address_line_2 is string
+          && data.address_line_2.size() <= 300
+          && (data.address_line_2 == '' || isNonBlankString(data.address_line_2, 1, 300))
+        ))
+        && (!('mobile_1' in data) || (
+          data.mobile_1 is string
+          && data.mobile_1.size() >= 7
+          && data.mobile_1.size() <= 25
+          && data.mobile_1.matches('^[0-9+\\-\\s()]{7,25}$')
+        ))
+        && (!('mobile_2' in data) || (
+          data.mobile_2 is string
+          && data.mobile_2.size() <= 25
+          && (data.mobile_2 == '' || data.mobile_2.matches('^[0-9+\\-\\s()]{7,25}$'))
+        ))
+        && isNonBlankString(data.shipping_address, 5, 650)
         && data.note is string && data.note.size() <= 1000
+        && (!('payment_method' in data) || (data.payment_method is string && data.payment_method in ['cod', 'razorpay']))
+        && (!('payment_status' in data) || (
+          data.payment_status is string
+          && data.payment_status in ['cod_pending', 'payment_verification_pending', 'paid', 'failed', 'refunded']
+        ))
+        && (!('razorpay_order_id' in data) || (
+          data.razorpay_order_id is string
+          && data.razorpay_order_id.size() <= 64
+          && (data.razorpay_order_id == '' || data.razorpay_order_id.matches('^[a-zA-Z0-9_\\-]{8,64}$'))
+        ))
+        && (!('razorpay_payment_id' in data) || (
+          data.razorpay_payment_id is string
+          && data.razorpay_payment_id.size() <= 64
+          && (data.razorpay_payment_id == '' || data.razorpay_payment_id.matches('^[a-zA-Z0-9_\\-]{8,64}$'))
+        ))
         && allOrderItemsValid(data.items)
         && data.item_count is int && data.item_count >= 1 && data.item_count <= 200
         && data.total_amount is number && data.total_amount >= 0 && data.total_amount <= 99999999
@@ -194,10 +270,11 @@ service cloud.firestore {
 
     match /products/{productId} {
       allow get: if isValidId(productId);
-      allow list: if true;
+      allow list: if request.query.limit != null && request.query.limit <= 200;
 
       allow create: if isSignedIn()
         && isValidId(productId)
+        && isAdmin()
         && incoming().keys().hasAll([
           'name',
           'description',
@@ -228,11 +305,11 @@ service cloud.firestore {
         ])
         && isValidProduct(incoming())
         && incoming().created_at == request.time
-        && incoming().updated_at == request.time
-        && isAdmin();
+        && incoming().updated_at == request.time;
 
       allow update: if isSignedIn()
         && isValidId(productId)
+        && isAdmin()
         && isValidProduct(incoming())
         && incoming().diff(existing()).affectedKeys().hasOnly([
           'name',
@@ -250,8 +327,7 @@ service cloud.firestore {
           'updated_at'
         ])
         && incoming().created_at == existing().created_at
-        && incoming().updated_at == request.time
-        && isAdmin();
+        && incoming().updated_at == request.time;
 
       allow delete: if isSignedIn() && isValidId(productId) && isAdmin();
     }
@@ -401,27 +477,41 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(imageId)
         && imageId.size() >= 8 && imageId.size() <= 64
+        && isAdmin()
         && incoming().keys().hasAll(['mimeType', 'dataBase64', 'sizeBytes', 'created_at'])
         && incoming().keys().hasOnly(['mimeType', 'dataBase64', 'sizeBytes', 'width', 'height', 'created_at'])
         && isValidProductImage(incoming())
-        && incoming().created_at == request.time
-        && isAdmin();
+        && incoming().created_at == request.time;
 
       allow update: if false;
       allow delete: if isSignedIn() && isValidId(imageId) && imageId.size() >= 8 && imageId.size() <= 64 && isAdmin();
     }
 
     match /orders/{orderId} {
-      allow get: if isSignedIn() && isValidId(orderId) && isAdmin();
-      allow list: if isSignedIn() && isAdmin();
+      allow get: if isSignedIn() && isValidId(orderId) && (
+        ('user_id' in existing() && existing().user_id == request.auth.uid) || isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        ('user_id' in existing() && existing().user_id == request.auth.uid) || isAdmin()
+      );
 
-      allow create: if isValidId(orderId)
+      allow create: if isVerified()
+        && isValidId(orderId)
         && incoming().keys().hasAll([
+          'user_id',
           'customer_name',
           'customer_email',
           'customer_phone',
+          'address_line_1',
+          'address_line_2',
+          'mobile_1',
+          'mobile_2',
           'shipping_address',
           'note',
+          'payment_method',
+          'payment_status',
+          'razorpay_order_id',
+          'razorpay_payment_id',
           'items',
           'item_count',
           'total_amount',
@@ -430,11 +520,20 @@ service cloud.firestore {
           'updated_at'
         ])
         && incoming().keys().hasOnly([
+          'user_id',
           'customer_name',
           'customer_email',
           'customer_phone',
+          'address_line_1',
+          'address_line_2',
+          'mobile_1',
+          'mobile_2',
           'shipping_address',
           'note',
+          'payment_method',
+          'payment_status',
+          'razorpay_order_id',
+          'razorpay_payment_id',
           'items',
           'item_count',
           'total_amount',
@@ -443,17 +542,31 @@ service cloud.firestore {
           'updated_at'
         ])
         && isValidOrder(incoming())
+        && incoming().user_id == request.auth.uid
+        && incoming().customer_email.lower() == request.auth.token.email.lower()
+        && incoming().customer_phone == incoming().mobile_1
+        && incoming().mobile_1.matches('^[0-9]{10}$')
+        && (incoming().mobile_2 == '' || incoming().mobile_2.matches('^[0-9]{10}$'))
+        && incoming().note == ''
+        && incoming().payment_method == 'cod'
+        && incoming().payment_status == 'cod_pending'
+        && incoming().razorpay_order_id == ''
+        && incoming().razorpay_payment_id == ''
         && incoming().status == 'pending'
+        && incoming().item_count == expectedOrderCount(incoming().items)
+        && incoming().total_amount >= expectedOrderTotal(incoming().items) - 0.01
+        && incoming().total_amount <= expectedOrderTotal(incoming().items) + 0.01
+        && allOrderItemPricesMatchCatalog(incoming().items)
         && incoming().created_at == request.time
         && incoming().updated_at == request.time;
 
       allow update: if isSignedIn()
         && isValidId(orderId)
+        && isAdmin()
         && isValidOrder(incoming())
-        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updated_at'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'payment_status', 'updated_at'])
         && incoming().created_at == existing().created_at
-        && incoming().updated_at == request.time
-        && isAdmin();
+        && incoming().updated_at == request.time;
 
       allow delete: if isSignedIn() && isValidId(orderId) && isAdmin();
     }

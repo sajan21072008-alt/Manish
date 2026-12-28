@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { productInputSchema } from "./src/lib/catalog";
+import { orderCheckoutSchema, productInputSchema } from "./src/lib/catalog";
 import { contactSchema } from "./src/lib/contact";
 
 /**
@@ -63,6 +63,29 @@ describe("Security rules payload invariants", () => {
         email: "shopper@example.com",
         message: "Hello",
         trap: "",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("validates order checkout payloads match Firestore bounds", () => {
+    expect(
+      orderCheckoutSchema.safeParse({
+        customer_name: "Asha Rao",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "Indiranagar, Bengaluru 560038",
+        mobile_1: "9876543210",
+        mobile_2: "",
+        payment_method: "cod",
+      }).success,
+    ).toBe(true);
+    expect(
+      orderCheckoutSchema.safeParse({
+        customer_name: "Asha Rao",
+        address_line_1: "12 MG Road, Flat 4B",
+        address_line_2: "Indiranagar, Bengaluru 560038",
+        mobile_1: "9876543210",
+        mobile_2: "not-a-phone",
+        payment_method: "cod",
       }).success,
     ).toBe(false);
   });

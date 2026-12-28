@@ -1,7 +1,17 @@
 import { useMutation } from "@tanstack/react-query";
-import { addDoc, collection, serverTimestamp } from "firebase/firestore";
-import { ArrowLeft, CheckCircle2, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
-import { useState, type FormEvent } from "react";
+import { Link } from "@tanstack/react-router";
+import { addDoc, collection, doc, getDoc, serverTimestamp } from "firebase/firestore";
+import {
+  ArrowLeft,
+  Banknote,
+  CheckCircle2,
+  LogIn,
+  Minus,
+  Plus,
+  ShoppingBag,
+  Trash2,
+} from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
 import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
@@ -15,24 +25,33 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
-import { Textarea } from "@/components/ui/textarea";
+import { useAuth } from "@/hooks/use-auth";
 import { useCart } from "@/hooks/use-cart";
-import { formatPrice, MAX_CART_ITEM_QTY, orderCheckoutSchema } from "@/lib/catalog";
-import { db } from "@/lib/firebase";
+import {
+  formatPrice,
+  MAX_CART_ITEM_QTY,
+  orderCheckoutSchema,
+  PAYMENT_METHODS,
+  type OrderCheckoutInput,
+} from "@/lib/catalog";
+import { auth, db } from "@/lib/firebase";
 import { handleFirestoreError, OperationType } from "@/lib/firestore-reporting";
+import { cn } from "@/lib/utils";
 
 const ORDER_COOLDOWN_MS = 15_000;
 const LAST_ORDER_KEY = "aestholic_last_order_at";
 
-const EMPTY_FORM = {
+const EMPTY_FORM: OrderCheckoutInput = {
   customer_name: "",
-  customer_email: "",
-  customer_phone: "",
-  shipping_address: "",
-  note: "",
+  address_line_1: "",
+  address_line_2: "",
+  mobile_1: "",
+  mobile_2: "",
+  payment_method: "cod",
 };
 
 export function CartDrawer() {
+  const { user, ready: authReady } = useAuth();
   const {
     items,
     itemCount,
@@ -42,35 +61,100 @@ export function CartDrawer() {
     setDrawerView,
     closeCart,
     updateQty,
+    syncItemPrice,
     removeItem,
     clearCart,
   } = useCart();
 
-  const [form, setForm] = useState(EMPTY_FORM);
+  const [form, setForm] = useState<OrderCheckoutInput>(EMPTY_FORM);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [placedOrderId, setPlacedOrderId] = useState<string | null>(null);
 
+  // Pre-fill full name from signed-in account when blank.
+  useEffect(() => {
+    if (!user?.displayName) return;
+    setForm((prev) =>
+      prev.customer_name.trim() === "" ? { ...prev, customer_name: user.displayName ?? "" } : prev,
+    );
+  }, [user?.displayName]);
+
   const placeOrder = useMutation({
-    mutationFn: async (input: typeof EMPTY_FORM) => {
-      const orderItems = items.slice(0, 10).map((item) => ({
-        product_id: item.id.slice(0, 128),
-        name: item.name.slice(0, 200),
-        price: Math.max(0, Math.min(99999999, Number(item.price))),
-        qty: Math.max(1, Math.min(MAX_CART_ITEM_QTY, Math.floor(item.qty))),
-      }));
-      const computedCount = orderItems.reduce((sum, i) => sum + i.qty, 0);
-      const computedTotal = Math.round(
-        orderItems.reduce((sum, i) => sum + i.price * i.qty, 0) * 100,
-      ) / 100;
+    mutationFn: async (input: OrderCheckoutInput) => {
+      const currentUser = auth.currentUser;
+      if (!currentUser || !currentUser.emailVerified || !currentUser.email) {
+        throw new Error("AUTH_REQUIRED");
+      }
+
+      const candidateItems = items.slice(0, 10);
+      const verifiedItems: { product_id: string; name: string; price: number; qty: number }[] = [];
+
+      for (const item of candidateItems) {
+        let snap;
+        try {
+          snap = await getDoc(doc(db, "products", item.id));
+        } catch (error) {
+          const code =
+            error !== null && typeof error === "object" && "code" in error
+              ? String((error as { code?: unknown }).code)
+              : "unknown";
+          console.error("Order product lookup failed:", code, error);
+          throw new Error(`PRODUCT_READ_FAILED:${code}`);
+        }
+        if (!snap.exists()) {
+          removeItem(item.id);
+          throw new Error(`ITEM_MISSING:${item.name}`);
+        }
+        const data = snap.data() as Record<string, unknown>;
+        const livePrice =
+          typeof data["price"] === "number" && Number.isFinite(data["price"])
+            ? data["price"]
+            : Number.NaN;
+        const liveName =
+          typeof data["name"] === "string" && data["name"].trim()
+            ? data["name"].trim().slice(0, 200)
+            : item.name.slice(0, 200);
+        if (!Number.isFinite(livePrice) || livePrice < 0 || livePrice > 99_999_999) {
+          throw new Error(`ITEM_INVALID:${item.name}`);
+        }
+        if (Math.abs(livePrice - item.price) > 0.001) {
+          syncItemPrice(item.id, liveName, livePrice);
+          throw new Error(`PRICE_CHANGED:${liveName}`);
+        }
+        verifiedItems.push({
+          product_id: snap.id.slice(0, 128),
+          name: liveName,
+          price: livePrice,
+          qty: Math.max(1, Math.min(MAX_CART_ITEM_QTY, Math.floor(item.qty))),
+        });
+      }
+
+      if (verifiedItems.length === 0) throw new Error("EMPTY_CART");
+
+      const computedCount = verifiedItems.reduce((sum, i) => sum + i.qty, 0);
+      const computedTotal =
+        Math.round(verifiedItems.reduce((sum, i) => sum + i.price * i.qty, 0) * 100) / 100;
+      const addr2 = (input.address_line_2 ?? "").trim();
+      const combinedAddress = (
+        addr2 ? `${input.address_line_1}, ${addr2}` : input.address_line_1
+      ).slice(0, 650);
 
       try {
         const ref = await addDoc(collection(db, "orders"), {
+          user_id: currentUser.uid,
           customer_name: input.customer_name,
-          customer_email: input.customer_email,
-          customer_phone: input.customer_phone,
-          shipping_address: input.shipping_address,
-          note: input.note,
-          items: orderItems,
+          customer_email: currentUser.email,
+          customer_phone: input.mobile_1,
+          address_line_1: input.address_line_1,
+          address_line_2: addr2,
+          mobile_1: input.mobile_1,
+          mobile_2: input.mobile_2 ?? "",
+          shipping_address: combinedAddress,
+          note: "",
+          payment_method: "cod",
+          payment_status: "cod_pending",
+          razorpay_order_id: "",
+          razorpay_payment_id: "",
+          items: verifiedItems,
           item_count: computedCount,
           total_amount: computedTotal,
           status: "pending",
@@ -84,18 +168,58 @@ export function CartDrawer() {
         }
         return ref.id;
       } catch (error) {
-        handleFirestoreError(error, OperationType.CREATE, "orders");
+        const code =
+          error !== null && typeof error === "object" && "code" in error
+            ? String((error as { code?: unknown }).code)
+            : "unknown";
+        console.error("Order write failed:", code, error);
+        try {
+          handleFirestoreError(error, OperationType.CREATE, "orders");
+        } catch {
+          // Logged above with structured context.
+        }
+        throw new Error(`ORDER_WRITE_FAILED:${code}`);
       }
     },
     onSuccess: (orderId) => {
       setPlacedOrderId(orderId);
-      setForm(EMPTY_FORM);
+      setForm({ ...EMPTY_FORM, customer_name: user?.displayName ?? "" });
       setErrors({});
       clearCart();
-      toast.success("Order placed! We'll reach out soon to confirm.");
+      toast.success("Order placed with Cash on Delivery!");
     },
-    onError: () => {
-      toast.error("Couldn't place your order. Please try again.");
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "AUTH_REQUIRED") {
+        toast.error("Please sign in with a verified Google account to place your order.");
+      } else if (msg === "EMPTY_CART") {
+        toast.error("Your bag is empty.");
+      } else if (msg.startsWith("ITEM_MISSING:")) {
+        toast.error(`"${msg.slice(13)}" is no longer available and was removed from your bag.`);
+      } else if (msg.startsWith("ITEM_INVALID:")) {
+        toast.error(`"${msg.slice(13)}" can't be ordered right now. Please try another item.`);
+      } else if (msg.startsWith("PRICE_CHANGED:")) {
+        const name = msg.slice(14) || "An item";
+        toast.error(
+          `Price updated for "${name}". Review the new total and place your order again.`,
+        );
+      } else if (msg.startsWith("PRODUCT_READ_FAILED:")) {
+        const code = msg.slice(20) || "unknown";
+        toast.error(`Couldn't verify product details (${code}). Please refresh and try again.`);
+      } else if (msg.startsWith("ORDER_WRITE_FAILED:")) {
+        const code = msg.slice(19) || "unknown";
+        if (code === "permission-denied") {
+          toast.error("Order blocked by store rules (permission-denied). Please share this message.");
+        } else if (code === "unavailable") {
+          toast.error("No connection to store database (unavailable). Please try again.");
+        } else if (code === "unauthenticated") {
+          toast.error("Session expired (unauthenticated). Please sign in again.");
+        } else {
+          toast.error(`Couldn't save your order (${code}). Please try again.`);
+        }
+      } else {
+        toast.error("Couldn't save your order. Please try again.");
+      }
     },
   });
 
@@ -109,6 +233,11 @@ export function CartDrawer() {
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
     if (placeOrder.isPending || items.length === 0) return;
+
+    if (!user) {
+      toast.error("Please sign in first to buy this product.");
+      return;
+    }
 
     try {
       const last = Number(window.sessionStorage.getItem(LAST_ORDER_KEY) ?? "0");
@@ -124,16 +253,47 @@ export function CartDrawer() {
     const parsed = orderCheckoutSchema.safeParse(form);
     if (!parsed.success) {
       const next: Record<string, string> = {};
+      const fieldIdMap: Record<string, string> = {
+        customer_name: "co-name",
+        address_line_1: "co-addr-1",
+        address_line_2: "co-addr-2",
+        mobile_1: "co-mobile-1",
+        mobile_2: "co-mobile-2",
+      };
+      let firstKey = "";
+      let firstMsg = "";
       for (const issue of parsed.error.issues) {
         const key = String(issue.path[0] ?? "");
-        if (key && !next[key]) next[key] = issue.message;
+        if (key && !next[key]) {
+          next[key] = issue.message;
+          if (!firstKey) {
+            firstKey = key;
+            firstMsg = issue.message;
+          }
+        }
       }
       setErrors(next);
+      if (firstMsg) toast.error(firstMsg);
+      const targetId = fieldIdMap[firstKey];
+      if (targetId) {
+        const el = document.getElementById(targetId);
+        el?.focus();
+        el?.scrollIntoView({ block: "center", behavior: "smooth" });
+      }
       return;
     }
     setErrors({});
     placeOrder.mutate(parsed.data);
   }
+
+  const clearFieldError = (key: keyof OrderCheckoutInput) => {
+    setErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  };
 
   const fieldError = (key: string) =>
     errors[key] ? <p className="text-xs text-destructive">{errors[key]}</p> : null;
@@ -165,7 +325,9 @@ export function CartDrawer() {
             {placedOrderId
               ? "We've received your order details."
               : drawerView === "checkout"
-                ? "Enter your delivery details. No online card payment is charged here."
+                ? user
+                  ? "Fill in all required delivery fields and choose your payment method."
+                  : "Sign in to complete your purchase."
                 : "Review your picks before placing an order."}
           </SheetDescription>
         </SheetHeader>
@@ -175,10 +337,14 @@ export function CartDrawer() {
             <CheckCircle2 className="size-12 text-success" aria-hidden="true" />
             <h3 className="mt-4 font-display text-2xl font-bold">Thank you for your order</h3>
             <p className="mt-2 max-w-xs text-sm text-muted-foreground">
-              Reference ID: <span className="font-medium text-foreground">{placedOrderId.slice(0, 8).toUpperCase()}</span>
+              Reference ID:{" "}
+              <span className="font-medium text-foreground">
+                {placedOrderId.slice(0, 8).toUpperCase()}
+              </span>
             </p>
-            <p className="mt-2 max-w-xs text-sm leading-relaxed text-muted-foreground">
-              We'll contact you by phone or email to confirm availability, shipping, and payment.
+            <p className="mt-1 text-xs font-medium text-muted-foreground">Cash on delivery</p>
+            <p className="mt-3 max-w-xs text-sm leading-relaxed text-muted-foreground">
+              We'll contact you shortly to confirm dispatch and delivery timing.
             </p>
             <Button
               className="mt-7 rounded-full border border-border bg-brand-gradient px-7 text-on-brand hover:brightness-[0.98]"
@@ -203,7 +369,10 @@ export function CartDrawer() {
             <div className="flex-1 overflow-y-auto px-6 py-5">
               <ul className="space-y-4">
                 {items.map((item) => (
-                  <li key={item.id} className="flex gap-3.5 border-b pb-4 last:border-b-0 last:pb-0">
+                  <li
+                    key={item.id}
+                    className="flex gap-3.5 border-b pb-4 last:border-b-0 last:pb-0"
+                  >
                     <div className="size-20 shrink-0 overflow-hidden rounded-xl border bg-muted">
                       {item.image ? (
                         <img
@@ -282,12 +451,36 @@ export function CartDrawer() {
               </button>
             </SheetFooter>
           </>
+        ) : !authReady ? (
+          <div className="flex flex-1 items-center justify-center px-6 py-12 text-sm text-muted-foreground">
+            Checking your account…
+          </div>
+        ) : !user ? (
+          <div className="flex flex-1 flex-col items-center justify-center px-6 py-12 text-center">
+            <div className="grid size-12 place-items-center rounded-full border bg-secondary">
+              <LogIn className="size-5 text-foreground" aria-hidden="true" />
+            </div>
+            <h3 className="mt-4 font-display text-xl font-bold">Sign in to buy</h3>
+            <p className="mt-2 max-w-xs text-sm leading-relaxed text-muted-foreground">
+              Please login to your account before placing an order. Your bag items stay saved while
+              you sign in.
+            </p>
+            <Button
+              asChild
+              size="lg"
+              className="mt-6 w-full max-w-xs rounded-full border border-border bg-brand-gradient text-on-brand shadow-glow hover:brightness-[0.98]"
+            >
+              <Link to="/auth" onClick={() => closeCart()}>
+                Login to continue
+              </Link>
+            </Button>
+          </div>
         ) : (
           <form onSubmit={handleSubmit} noValidate className="flex min-h-0 flex-1 flex-col">
             <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
               <div className="rounded-xl border bg-muted/40 p-3.5">
                 <p className="text-xs font-medium text-muted-foreground">
-                  {itemCount} {itemCount === 1 ? "item" : "items"}
+                  {itemCount} {itemCount === 1 ? "item" : "items"} · Signed in as {user.email}
                 </p>
                 <ul className="mt-2 space-y-1.5 text-sm">
                   {items.map((item) => (
@@ -308,72 +501,137 @@ export function CartDrawer() {
               </div>
 
               <div className="space-y-1.5">
-                <Label htmlFor="co-name">Full name</Label>
+                <Label htmlFor="co-name">
+                  Name <span className="text-destructive">*</span>
+                </Label>
                 <Input
                   id="co-name"
+                  required
                   value={form.customer_name}
                   maxLength={100}
                   autoComplete="name"
-                  placeholder="Your name"
-                  onChange={(e) => setForm((f) => ({ ...f, customer_name: e.target.value }))}
+                  placeholder="Your full name"
+                  onChange={(e) => {
+                    setForm((f) => ({ ...f, customer_name: e.target.value }));
+                    clearFieldError("customer_name");
+                  }}
                 />
                 {fieldError("customer_name")}
               </div>
 
+              <div className="space-y-1.5">
+                <Label htmlFor="co-addr-1">
+                  Address 1 <span className="text-destructive">*</span>
+                </Label>
+                <Input
+                  id="co-addr-1"
+                  required
+                  value={form.address_line_1}
+                  maxLength={300}
+                  autoComplete="address-line1"
+                  placeholder="House / flat no., building, street"
+                  onChange={(e) => {
+                    setForm((f) => ({ ...f, address_line_1: e.target.value }));
+                    clearFieldError("address_line_1");
+                  }}
+                />
+                {fieldError("address_line_1")}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="co-addr-2">Address 2 (optional)</Label>
+                <Input
+                  id="co-addr-2"
+                  value={form.address_line_2}
+                  maxLength={300}
+                  autoComplete="address-line2"
+                  placeholder="Landmark, area, city, state, PIN code"
+                  onChange={(e) => {
+                    setForm((f) => ({ ...f, address_line_2: e.target.value }));
+                    clearFieldError("address_line_2");
+                  }}
+                />
+                {fieldError("address_line_2")}
+              </div>
+
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="space-y-1.5">
-                  <Label htmlFor="co-email">Email</Label>
+                  <Label htmlFor="co-mobile-1">
+                    Mobile number 1 <span className="text-destructive">*</span>
+                  </Label>
                   <Input
-                    id="co-email"
-                    type="email"
-                    value={form.customer_email}
-                    maxLength={255}
-                    autoComplete="email"
-                    placeholder="you@example.com"
-                    onChange={(e) => setForm((f) => ({ ...f, customer_email: e.target.value }))}
+                    id="co-mobile-1"
+                    type="tel"
+                    inputMode="numeric"
+                    required
+                    value={form.mobile_1}
+                    maxLength={10}
+                    autoComplete="tel-national"
+                    placeholder="9876543210"
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, 10);
+                      setForm((f) => ({ ...f, mobile_1: digits }));
+                      clearFieldError("mobile_1");
+                    }}
                   />
-                  {fieldError("customer_email")}
+                  {fieldError("mobile_1")}
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="co-phone">Phone / WhatsApp</Label>
+                  <Label htmlFor="co-mobile-2">Mobile number 2 (optional)</Label>
                   <Input
-                    id="co-phone"
+                    id="co-mobile-2"
                     type="tel"
-                    inputMode="tel"
-                    value={form.customer_phone}
-                    maxLength={25}
-                    autoComplete="tel"
-                    placeholder="+91 98765 43210"
-                    onChange={(e) => setForm((f) => ({ ...f, customer_phone: e.target.value }))}
+                    inputMode="numeric"
+                    value={form.mobile_2}
+                    maxLength={10}
+                    placeholder="Alternate 10-digit number"
+                    onChange={(e) => {
+                      const digits = e.target.value.replace(/\D/g, "").slice(0, 10);
+                      setForm((f) => ({ ...f, mobile_2: digits }));
+                      clearFieldError("mobile_2");
+                    }}
                   />
-                  {fieldError("customer_phone")}
+                  {fieldError("mobile_2")}
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <Label htmlFor="co-address">Delivery address</Label>
-                <Textarea
-                  id="co-address"
-                  rows={3}
-                  value={form.shipping_address}
-                  maxLength={500}
-                  autoComplete="street-address"
-                  placeholder="House/flat, street, city, state, PIN code"
-                  onChange={(e) => setForm((f) => ({ ...f, shipping_address: e.target.value }))}
-                />
-                {fieldError("shipping_address")}
-              </div>
-
-              <div className="space-y-1.5">
-                <Label htmlFor="co-note">Note (optional)</Label>
-                <Input
-                  id="co-note"
-                  value={form.note}
-                  maxLength={1000}
-                  placeholder="Size preference or delivery note"
-                  onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
-                />
-                {fieldError("note")}
+              <div className="space-y-2 pt-1">
+                <Label>
+                  Payment method <span className="text-destructive">*</span>
+                </Label>
+                <div className="grid gap-2.5" role="radiogroup" aria-label="Payment method">
+                  {PAYMENT_METHODS.map((pm) => {
+                    const active = form.payment_method === pm.value;
+                    return (
+                      <button
+                        key={pm.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={active}
+                        onClick={() => setForm((f) => ({ ...f, payment_method: "cod" }))}
+                        className={cn(
+                          "flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
+                          active
+                            ? "border-ring bg-secondary/80 text-foreground"
+                            : "border-border bg-card text-muted-foreground hover:border-ring/60 hover:text-foreground",
+                        )}
+                      >
+                        <Banknote className="size-4 shrink-0 text-foreground" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 text-sm font-semibold text-foreground">
+                          {pm.label}
+                        </span>
+                        <span
+                          className={cn(
+                            "size-4 shrink-0 rounded-full border-2",
+                            active ? "border-foreground bg-foreground" : "border-border",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    );
+                  })}
+                </div>
+                {fieldError("payment_method")}
               </div>
             </div>
 
@@ -384,7 +642,9 @@ export function CartDrawer() {
                 disabled={placeOrder.isPending}
                 className="w-full rounded-full border border-border bg-brand-gradient text-on-brand shadow-glow hover:brightness-[0.98]"
               >
-                {placeOrder.isPending ? "Placing order…" : `Place order · ${formatPrice(totalAmount)}`}
+                {placeOrder.isPending
+                  ? "Placing order…"
+                  : `Place order (COD) · ${formatPrice(totalAmount)}`}
               </Button>
             </SheetFooter>
           </form>

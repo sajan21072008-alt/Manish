@@ -13,7 +13,7 @@ export function ProductCard({
   const image = safeImageUrl(product.images[0]);
 
   return (
-    <article className="product-glow-border group flex flex-col overflow-hidden rounded-2xl transition duration-300 hover:-translate-y-1 active:scale-[0.99]">
+    <article className="product-glow-border group flex flex-col overflow-hidden rounded-2xl hover:-translate-y-1 active:scale-[0.985]">
       <Link
         to="/product/$productId"
         params={{ productId: product.id }}
@@ -27,7 +27,7 @@ export function ProductCard({
             loading={priority ? "eager" : "lazy"}
             fetchPriority={priority ? "high" : "auto"}
             decoding="async"
-            className="size-full object-cover transition duration-500 group-hover:scale-105"
+            className="size-full object-cover transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-hover:scale-[1.04]"
           />
         ) : null}
       </Link>
@@ -60,7 +60,7 @@ export function ProductGrid({
   priorityCount?: number;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-3 sm:gap-5 md:grid-cols-3 lg:grid-cols-4">
+    <div className="stagger-grid grid grid-cols-2 gap-3 sm:gap-5 md:grid-cols-3 lg:grid-cols-4">
       {products.map((p, i) => (
         <ProductCard key={p.id} product={p} priority={i < priorityCount} />
       ))}

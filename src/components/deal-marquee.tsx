@@ -62,7 +62,7 @@ function TravellingPhotoCard({
 }) {
   const tilt = CARD_TILTS[index % CARD_TILTS.length] ?? "";
   const stagger = index % 2 === 1 ? "mt-5" : "";
-  const className = `block w-40 shrink-0 overflow-hidden rounded-3xl border bg-card shadow-glow transition duration-300 hover:z-10 hover:scale-105 hover:rotate-0 focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring sm:w-48 md:w-52 ${tilt} ${stagger}`;
+  const className = `block w-40 shrink-0 overflow-hidden rounded-3xl border bg-card shadow-glow transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:z-10 hover:scale-[1.04] hover:rotate-0 active:scale-[0.985] focus-visible:outline-hidden focus-visible:ring-3 focus-visible:ring-ring sm:w-48 md:w-52 ${tilt} ${stagger}`;
 
   const content = (
     <>
@@ -87,7 +87,7 @@ function TravellingPhotoCard({
 
   if (item.isDemo) {
     return (
-      <Link to="/" search={{ category: item.category }} className={className}>
+      <Link to="/" className={className}>
         {content}
       </Link>
     );
@@ -131,7 +131,7 @@ export function DealMarquee({
     <section
       aria-label="Product showcase"
       data-testid="recent-marquee"
-      className="relative mt-6 overflow-hidden py-4 [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]"
+      className="relative mt-6 overflow-hidden py-4 [contain:layout_style] [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]"
     >
       <div
         data-testid="recent-marquee-track"

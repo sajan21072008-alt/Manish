@@ -55,13 +55,46 @@ export const ORDER_STATUSES: readonly { value: OrderStatus; label: string }[] = 
   { value: "cancelled", label: "Cancelled" },
 ] as const;
 
+export type PaymentMethod = "cod" | "razorpay";
+
+export type PaymentStatus =
+  | "cod_pending"
+  | "payment_verification_pending"
+  | "paid"
+  | "failed"
+  | "refunded";
+
+export const PAYMENT_METHODS: readonly { value: PaymentMethod; label: string }[] = [
+  {
+    value: "cod",
+    label: "Cash on delivery",
+  },
+] as const;
+
+export const PAYMENT_STATUSES: readonly { value: PaymentStatus; label: string }[] = [
+  { value: "cod_pending", label: "COD pending" },
+  { value: "payment_verification_pending", label: "Verify payment" },
+  { value: "paid", label: "Paid" },
+  { value: "failed", label: "Failed" },
+  { value: "refunded", label: "Refunded" },
+] as const;
+
 export interface Order {
   id: string;
+  user_id?: string;
   customer_name: string;
   customer_email: string;
   customer_phone: string;
+  address_line_1?: string;
+  address_line_2?: string;
+  mobile_1?: string;
+  mobile_2?: string;
   shipping_address: string;
   note: string;
+  payment_method?: PaymentMethod;
+  payment_status?: PaymentStatus;
+  razorpay_order_id?: string;
+  razorpay_payment_id?: string;
   items: OrderItem[];
   item_count: number;
   total_amount: number;
@@ -267,7 +300,7 @@ export const productInputSchema = z.object({
   niche: z
     .string()
     .trim()
-    .max(80, "Keep the niche under 80 characters")
+    .max(80, "Keep the title under 80 characters")
     .optional()
     .default(""),
   brand: z
@@ -304,33 +337,41 @@ export type ProductInput = z.infer<typeof productInputSchema>;
 export const MAX_CART_LINE_ITEMS = 10;
 export const MAX_CART_ITEM_QTY = 20;
 
-const EMAIL_REGEX = /^[^\s@"'<>,;]+@[^\s@"'<>,;]+\.[^\s@"'<>,;]{2,}$/;
-const PHONE_REGEX = /^[0-9+\-\s()]{7,25}$/;
+const PHONE_REGEX = /^[0-9]{10}$/;
 
 export const orderCheckoutSchema = z.object({
   customer_name: z
     .string()
     .trim()
-    .min(1, "Enter your name")
+    .min(1, "Enter your full name")
     .max(100, "Keep your name under 100 characters"),
-  customer_email: z
+  address_line_1: z
     .string()
     .trim()
-    .min(5, "Enter a valid email")
-    .max(255, "Keep your email under 255 characters")
-    .regex(EMAIL_REGEX, "Enter a valid email address"),
-  customer_phone: z
+    .min(5, "Enter Address 1 (house, flat, street)")
+    .max(300, "Keep Address 1 under 300 characters"),
+  address_line_2: z
     .string()
     .trim()
-    .min(7, "Enter a phone number")
-    .max(25, "Keep your phone number under 25 characters")
-    .regex(PHONE_REGEX, "Enter a valid phone number"),
-  shipping_address: z
+    .max(300, "Keep Address 2 under 300 characters")
+    .optional()
+    .default(""),
+  mobile_1: z
     .string()
     .trim()
-    .min(5, "Enter your delivery address")
-    .max(500, "Keep your address under 500 characters"),
-  note: z.string().trim().max(1000, "Keep your note under 1000 characters").optional().default(""),
+    .regex(PHONE_REGEX, "Enter a valid 10-digit mobile number"),
+  mobile_2: z
+    .string()
+    .trim()
+    .refine(
+      (v) => v === "" || PHONE_REGEX.test(v),
+      "Enter a valid 10-digit mobile number or leave blank",
+    )
+    .optional()
+    .default(""),
+  payment_method: z.literal("cod", {
+    message: "Only Cash on delivery is available",
+  }),
 });
 
 export type OrderCheckoutInput = z.infer<typeof orderCheckoutSchema>;

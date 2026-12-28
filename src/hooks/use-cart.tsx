@@ -1,4 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toast } from "sonner";
 
 import {
@@ -7,6 +16,8 @@ import {
   safeImageUrl,
   type Product,
 } from "@/lib/catalog";
+
+const SAFE_PRODUCT_ID_REGEX = /^[a-zA-Z0-9_-]{1,128}$/;
 
 export interface CartItem {
   id: string;
@@ -30,6 +41,7 @@ interface CartContextValue {
   addItem: (product: Pick<Product, "id" | "name" | "price" | "images">, qty?: number) => boolean;
   buyNow: (product: Pick<Product, "id" | "name" | "price" | "images">) => void;
   updateQty: (id: string, qty: number) => void;
+  syncItemPrice: (id: string, name: string, price: number) => void;
   removeItem: (id: string) => void;
   clearCart: () => void;
 }
@@ -41,6 +53,7 @@ const CartContext = createContext<CartContextValue | null>(null);
 function sanitizeStoredCart(raw: unknown): CartItem[] {
   if (!Array.isArray(raw)) return [];
   const next: CartItem[] = [];
+  const seen = new Set<string>();
   for (const entry of raw) {
     if (next.length >= MAX_CART_LINE_ITEMS) break;
     if (!entry || typeof entry !== "object") continue;
@@ -48,15 +61,21 @@ function sanitizeStoredCart(raw: unknown): CartItem[] {
     const id = typeof obj["id"] === "string" ? obj["id"].trim() : "";
     const name = typeof obj["name"] === "string" ? obj["name"].trim().slice(0, 200) : "";
     const price =
-      typeof obj["price"] === "number" && Number.isFinite(obj["price"]) && obj["price"] >= 0
-        ? obj["price"]
+      typeof obj["price"] === "number" &&
+      Number.isFinite(obj["price"]) &&
+      obj["price"] >= 0 &&
+      obj["price"] <= 99_999_999
+        ? Math.round(obj["price"] * 100) / 100
         : -1;
     const qty =
       typeof obj["qty"] === "number" && Number.isInteger(obj["qty"]) && obj["qty"] >= 1
         ? Math.min(MAX_CART_ITEM_QTY, obj["qty"])
         : 0;
     const image = safeImageUrl(obj["image"]);
-    if (!id || !name || price < 0 || qty < 1) continue;
+    if (!SAFE_PRODUCT_ID_REGEX.test(id) || seen.has(id) || !name || price < 0 || qty < 1) {
+      continue;
+    }
+    seen.add(id);
     next.push({ id, name, price, image, qty });
   }
   return next;
@@ -64,6 +83,8 @@ function sanitizeStoredCart(raw: unknown): CartItem[] {
 
 export function CartProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<CartItem[]>([]);
+  const itemsRef = useRef<CartItem[]>([]);
+  itemsRef.current = items;
   const [hydrated, setHydrated] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [drawerView, setDrawerView] = useState<CartDrawerView>("cart");
@@ -101,43 +122,55 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const addItem = useCallback(
     (product: Pick<Product, "id" | "name" | "price" | "images">, qty = 1): boolean => {
+      if (
+        !SAFE_PRODUCT_ID_REGEX.test(product.id) ||
+        !Number.isFinite(product.price) ||
+        product.price < 0 ||
+        product.price > 99_999_999
+      ) {
+        toast.error("This product can't be added right now.");
+        return false;
+      }
       const safeQty = Math.max(1, Math.min(MAX_CART_ITEM_QTY, Math.floor(qty)));
+      const safePrice = Math.round(product.price * 100) / 100;
+      const safeName = product.name.trim().slice(0, 200);
       const thumb = safeImageUrl(product.images[0]);
-      let added = true;
+
+      const current = itemsRef.current;
+      const existingIndex = current.findIndex((item) => item.id === product.id);
+      if (existingIndex < 0 && current.length >= MAX_CART_LINE_ITEMS) {
+        toast.error(`You can add up to ${MAX_CART_LINE_ITEMS} different items per order.`);
+        return false;
+      }
+
       setItems((prev) => {
-        const existingIndex = prev.findIndex((item) => item.id === product.id);
-        if (existingIndex >= 0) {
-          return prev.map((item, idx) =>
-            idx === existingIndex
+        const idx = prev.findIndex((item) => item.id === product.id);
+        if (idx >= 0) {
+          return prev.map((item, i) =>
+            i === idx
               ? {
                   ...item,
-                  name: product.name,
-                  price: product.price,
+                  name: safeName,
+                  price: safePrice,
                   image: thumb ?? item.image,
                   qty: Math.min(MAX_CART_ITEM_QTY, item.qty + safeQty),
                 }
               : item,
           );
         }
-        if (prev.length >= MAX_CART_LINE_ITEMS) {
-          added = false;
-          return prev;
-        }
+        if (prev.length >= MAX_CART_LINE_ITEMS) return prev;
         return [
           ...prev,
           {
             id: product.id,
-            name: product.name,
-            price: product.price,
+            name: safeName,
+            price: safePrice,
             image: thumb,
             qty: safeQty,
           },
         ];
       });
-      if (!added) {
-        toast.error(`You can add up to ${MAX_CART_LINE_ITEMS} different items per order.`);
-      }
-      return added;
+      return true;
     },
     [],
   );
@@ -154,12 +187,29 @@ export function CartProvider({ children }: { children: ReactNode }) {
   );
 
   const updateQty = useCallback((id: string, qty: number) => {
-    if (qty <= 0) {
+    if (!Number.isFinite(qty) || qty <= 0) {
       setItems((prev) => prev.filter((item) => item.id !== id));
       return;
     }
     const clamped = Math.min(MAX_CART_ITEM_QTY, Math.floor(qty));
     setItems((prev) => prev.map((item) => (item.id === id ? { ...item, qty: clamped } : item)));
+  }, []);
+
+  const syncItemPrice = useCallback((id: string, name: string, price: number) => {
+    if (
+      !SAFE_PRODUCT_ID_REGEX.test(id) ||
+      !Number.isFinite(price) ||
+      price < 0 ||
+      price > 99_999_999
+    ) {
+      return;
+    }
+    const safeName = name.trim().slice(0, 200);
+    setItems((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, name: safeName || item.name, price } : item,
+      ),
+    );
   }, []);
 
   const removeItem = useCallback((id: string) => {
@@ -172,7 +222,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
   const itemCount = useMemo(() => items.reduce((sum, item) => sum + item.qty, 0), [items]);
   const totalAmount = useMemo(
-    () => items.reduce((sum, item) => sum + item.price * item.qty, 0),
+    () => Math.round(items.reduce((sum, item) => sum + item.price * item.qty, 0) * 100) / 100,
     [items],
   );
 
@@ -189,6 +239,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       addItem,
       buyNow,
       updateQty,
+      syncItemPrice,
       removeItem,
       clearCart,
     }),
@@ -203,6 +254,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
       addItem,
       buyNow,
       updateQty,
+      syncItemPrice,
       removeItem,
       clearCart,
     ],

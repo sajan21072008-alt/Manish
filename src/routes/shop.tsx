@@ -6,12 +6,10 @@ import { cleanSearch, type ShopSearch } from "@/routes/index";
 export const Route = createFileRoute("/shop")({
   validateSearch: (s: Record<string, unknown>): ShopSearch => {
     const q = s["q"];
-    const category = s["category"];
-    const platform = s["platform"];
+    const price = s["price"];
     return cleanSearch({
       q: typeof q === "string" ? q : undefined,
-      category: typeof category === "string" ? category : undefined,
-      platform: typeof platform === "string" ? platform : undefined,
+      price: typeof price === "string" ? price : undefined,
     });
   },
   beforeLoad: ({ search }) => {

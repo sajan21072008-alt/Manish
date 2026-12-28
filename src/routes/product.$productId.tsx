@@ -140,10 +140,6 @@ function ProductPage() {
           ) : null}
 
           <BuyButton product={product} size="lg" className="mt-8 w-full sm:max-w-md" />
-          <p className="mt-3 text-sm text-muted-foreground">
-            Add items to your bag or click Buy to enter your delivery details. No online card
-            payment is charged here.
-          </p>
         </div>
       </div>
 

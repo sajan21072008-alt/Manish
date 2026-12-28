@@ -141,6 +141,7 @@ function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  const isNavigating = useRouterState({ select: (s) => s.isLoading });
   const [authState, setAuthState] = useState<AuthState>({ ready: false, user: null });
   const prevAuthKeyRef = useRef<string | null>(null);
 
@@ -210,6 +211,14 @@ function RootComponent() {
       <AuthProvider value={authState}>
         <CartProvider>
           <div className="flex min-h-screen flex-col">
+            {isNavigating ? (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none fixed inset-x-0 top-0 z-[60] h-[2px] overflow-hidden bg-transparent"
+              >
+                <div className="animate-nav-progress h-full w-2/5 rounded-full bg-brand-ink/70" />
+              </div>
+            ) : null}
             <SiteHeader />
             <main className="flex-1">
               {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
