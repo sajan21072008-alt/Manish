@@ -16,7 +16,9 @@ export default defineConfig({
     server: { entry: "server" },
   },
   nitro: {
-    preset: "node-server",
+    // Static files go to dist/ (the publish directory in netlify.toml) and SSR runs as a
+    // Netlify Function. Keep the two in sync if this preset changes.
+    preset: "netlify",
   },
   vite: {
     server: {
